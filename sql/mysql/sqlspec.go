@@ -92,6 +92,7 @@ var (
 	sharedSpecOptions = []schemahcl.Option{
 		schemahcl.WithTypes("table.column.type", registrySpecs),
 		schemahcl.WithScopedEnums("table.engine", EngineInnoDB, EngineMyISAM, EngineMemory, EngineCSV, EngineNDB),
+		schemahcl.WithScopedEnums("table.secondary_engine", SecondaryEngineRapid),
 		schemahcl.WithScopedEnums("table.index.type", IndexTypeBTree, IndexTypeHash, IndexTypeFullText, IndexTypeSpatial),
 		schemahcl.WithScopedEnums("table.index.parser", IndexParserNGram, IndexParserMeCab),
 		schemahcl.WithScopedEnums("table.primary_key.type", IndexTypeBTree, IndexTypeHash, IndexTypeFullText, IndexTypeSpatial),
@@ -160,6 +161,13 @@ func convertTable(spec *sqlspec.Table, parent *schema.Schema) (*schema.Table, er
 			return nil, err
 		}
 		t.AddAttrs(&Engine{V: v})
+	}
+	if attr, ok := spec.Attr("secondary_engine"); ok {
+		v, err := attr.String()
+		if err != nil {
+			return nil, err
+		}
+		t.AddAttrs(&SecondaryEngine{V: v})
 	}
 	return t, nil
 }
@@ -265,6 +273,15 @@ func convertColumn(spec *sqlspec.Column, _ *schema.Table) (*schema.Column, error
 			c.AddAttrs(&AutoIncrement{})
 		}
 	}
+	if attr, ok := spec.Attr("not_secondary"); ok {
+		b, err := attr.Bool()
+		if err != nil {
+			return nil, err
+		}
+		if b {
+			c.AddAttrs(&NotSecondary{})
+		}
+	}
 	if err := specutil.ConvertGenExpr(spec.Remain(), c, storedOrVirtual); err != nil {
 		return nil, err
 	}
@@ -318,6 +335,13 @@ func tableSpec(t *schema.Table) (*sqlspec.Table, error) {
 				attr = specutil.VarAttr("engine", e1)
 				break
 			}
+		}
+		ts.Extra.Attrs = append(ts.Extra.Attrs, attr)
+	}
+	if e := (&SecondaryEngine{}); sqlx.Has(t.Attrs, e) && e.V != "" {
+		attr := schemahcl.StringAttr("secondary_engine", e.V)
+		if strings.EqualFold(e.V, SecondaryEngineRapid) {
+			attr = specutil.VarAttr("secondary_engine", SecondaryEngineRapid)
 		}
 		ts.Extra.Attrs = append(ts.Extra.Attrs, attr)
 	}
@@ -389,6 +413,9 @@ func columnSpec(c *schema.Column, t *schema.Table) (*sqlspec.Column, error) {
 	}
 	if sqlx.Has(c.Attrs, &AutoIncrement{}) {
 		spec.Extra.Attrs = append(spec.Extra.Attrs, schemahcl.BoolAttr("auto_increment", true))
+	}
+	if sqlx.Has(c.Attrs, &NotSecondary{}) {
+		spec.Extra.Attrs = append(spec.Extra.Attrs, schemahcl.BoolAttr("not_secondary", true))
 	}
 	if x := (schema.GeneratedExpr{}); sqlx.Has(c.Attrs, &x) {
 		spec.Extra.Children = append(spec.Extra.Children, specutil.FromGenExpr(x, storedOrVirtual))

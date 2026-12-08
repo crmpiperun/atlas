@@ -1158,6 +1158,61 @@ func TestPlanChanges(t *testing.T) {
 				},
 			},
 		},
+		// MySQL HeatWave: NOT SECONDARY columns and SECONDARY_ENGINE.
+		{
+			changes: []schema.Change{
+				&schema.AddTable{
+					T: schema.NewTable("orders").
+						AddColumns(
+							schema.NewIntColumn("id", "bigint").AddAttrs(&AutoIncrement{}, &NotSecondary{}),
+							schema.NewNullStringColumn("notes", "text").AddAttrs(&NotSecondary{}),
+							schema.NewIntColumn("total", "int").AddAttrs(&NotSecondary{}).SetGeneratedExpr(&schema.GeneratedExpr{Expr: "id * 2", Type: "STORED"}),
+						).
+						AddAttrs(&Engine{V: EngineInnoDB, Default: true}, &SecondaryEngine{V: SecondaryEngineRapid}),
+				},
+			},
+			wantPlan: &migrate.Plan{
+				Reversible: true,
+				Changes: []*migrate.Change{
+					{
+						Cmd:     "CREATE TABLE `orders` (`id` bigint NOT NULL AUTO_INCREMENT NOT SECONDARY, `notes` text NULL NOT SECONDARY, `total` int AS (id * 2) STORED NOT NULL NOT SECONDARY) SECONDARY_ENGINE RAPID",
+						Reverse: "DROP TABLE `orders`",
+					},
+				},
+			},
+		},
+		{
+			changes: []schema.Change{
+				&schema.ModifyTable{
+					T: schema.NewTable("orders").AddColumns(schema.NewNullStringColumn("notes", "text")),
+					Changes: []schema.Change{
+						&schema.ModifyColumn{
+							From:   schema.NewNullStringColumn("notes", "text"),
+							To:     schema.NewNullStringColumn("notes", "text").AddAttrs(&NotSecondary{}),
+							Change: schema.ChangeAttr,
+						},
+						&schema.AddAttr{A: &SecondaryEngine{V: SecondaryEngineRapid}},
+					},
+				},
+			},
+			wantPlan: &migrate.Plan{
+				Reversible: true,
+				Changes: []*migrate.Change{
+					{
+						Cmd:     "ALTER TABLE `orders` MODIFY COLUMN `notes` text NULL NOT SECONDARY, SECONDARY_ENGINE RAPID",
+						Reverse: "ALTER TABLE `orders` SECONDARY_ENGINE NULL, MODIFY COLUMN `notes` text NULL",
+					},
+				},
+			},
+		},
+		// NOT SECONDARY is not supported by MariaDB.
+		{
+			version: "10.6.0-MariaDB",
+			changes: []schema.Change{
+				&schema.AddTable{T: schema.NewTable("t").AddColumns(schema.NewNullStringColumn("c", "text").AddAttrs(&NotSecondary{}))},
+			},
+			wantErr: true,
+		},
 		// Empty qualifier in multi-schema mode should fail.
 		{
 			changes: []schema.Change{
