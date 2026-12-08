@@ -201,9 +201,17 @@ func (i *inspect) tables(ctx context.Context, realm *schema.Realm, opts *schema.
 			})
 		}
 		if sqlx.ValidString(options) {
-			t.Attrs = append(t.Attrs, &CreateOptions{
-				V: options.String,
-			})
+			opts, secondary := parseCreateOptions(options.String)
+			if secondary != "" {
+				t.Attrs = append(t.Attrs, &SecondaryEngine{
+					V: secondary,
+				})
+			}
+			if opts != "" {
+				t.Attrs = append(t.Attrs, &CreateOptions{
+					V: opts,
+				})
+			}
 		}
 		if sqlx.ValidString(engine) && defaultE.Valid {
 			t.Attrs = append(t.Attrs, &Engine{
@@ -277,6 +285,9 @@ func (i *inspect) addColumn(s *schema.Schema, rows *sql.Rows) error {
 	}
 	if attr.onUpdate != "" {
 		c.Attrs = append(c.Attrs, &OnUpdate{A: attr.onUpdate})
+	}
+	if attr.notSecondary {
+		c.Attrs = append(c.Attrs, &NotSecondary{})
 	}
 	if x := expr.String; x != "" {
 		if !i.Maria() {
@@ -478,17 +489,25 @@ type extraAttr struct {
 	onUpdate         string
 	generatedType    string
 	defaultGenerated bool
+	notSecondary     bool
 }
 
 var (
 	reGenerateType = regexp.MustCompile(`(?i)^(stored|persistent|virtual) generated$`)
 	reTimeOnUpdate = regexp.MustCompile(`(?i)^(?:default_generated )?on update (current_timestamp(?:\(\d?\))?)$`)
+	// MySQL appends the NOT SECONDARY flag (HeatWave) at the end
+	// of the EXTRA column. e.g. "auto_increment NOT SECONDARY".
+	reNotSecondary = regexp.MustCompile(`(?i)(?:^|\s+)not secondary$`)
 )
 
 // parseExtra returns a parsed version of the EXTRA column
 // from the INFORMATION_SCHEMA.COLUMNS table.
 func parseExtra(extra string) (*extraAttr, error) {
 	attr := &extraAttr{}
+	if loc := reNotSecondary.FindStringIndex(extra); loc != nil {
+		attr.notSecondary = true
+		extra = extra[:loc[0]]
+	}
 	switch el := strings.ToLower(extra); {
 	case el == "", el == "null":
 	case el == defaultGen:
@@ -505,6 +524,29 @@ func parseExtra(extra string) (*extraAttr, error) {
 		return nil, fmt.Errorf("unknown extra column attribute %q", extra)
 	}
 	return attr, nil
+}
+
+var (
+	reSecondaryEngine = regexp.MustCompile(`(?i)(?:^|\s+)secondary_engine="([^"]*)"`)
+	reSecondaryLoad   = regexp.MustCompile(`(?i)(?:^|\s+)secondary_load="[^"]*"`)
+)
+
+// parseCreateOptions extracts the secondary engine (e.g., RAPID in MySQL HeatWave)
+// from the CREATE_OPTIONS column of the INFORMATION_SCHEMA.TABLES table, and returns
+// the rest of the options. The SECONDARY_LOAD flag is dropped, as it reflects the
+// load state of the table, and it is not a valid option for CREATE TABLE.
+func parseCreateOptions(opts string) (string, string) {
+	m := reSecondaryEngine.FindStringSubmatch(opts)
+	if m == nil && !reSecondaryLoad.MatchString(opts) {
+		return opts, ""
+	}
+	var secondary string
+	if m != nil {
+		secondary = m[1]
+	}
+	opts = reSecondaryEngine.ReplaceAllString(opts, "")
+	opts = reSecondaryLoad.ReplaceAllString(opts, "")
+	return strings.TrimSpace(opts), secondary
 }
 
 // showCreate sets and fixes schema elements that require information from
@@ -816,6 +858,20 @@ type (
 		schema.Attr
 		V       string // InnoDB, MyISAM, etc.
 		Default bool   // The default engine used by the server.
+	}
+
+	// SecondaryEngine attribute describes the secondary engine of a table.
+	// For example, RAPID in MySQL HeatWave (i.e., SECONDARY_ENGINE=RAPID).
+	SecondaryEngine struct {
+		schema.Attr
+		V string
+	}
+
+	// NotSecondary attribute marks a column that is excluded from the
+	// secondary engine of the table (e.g., MySQL HeatWave). It reflects
+	// the NOT SECONDARY column attribute.
+	NotSecondary struct {
+		schema.Attr
 	}
 
 	// SystemVersioned is an attribute attached to MariaDB tables indicates they are

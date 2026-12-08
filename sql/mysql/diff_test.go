@@ -50,6 +50,61 @@ func TestDiff_TableDiff(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "no secondary engine changes",
+			from: &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}, Attrs: []schema.Attr{&SecondaryEngine{V: "RAPID"}}},
+			to:   &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}, Attrs: []schema.Attr{&SecondaryEngine{V: "rapid"}}},
+		},
+		// Dropping the SECONDARY_ENGINE from the desired state is ignored,
+		// as it unloads the table from the secondary engine (e.g., HeatWave).
+		{
+			name: "secondary engine dropped",
+			from: &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}, Attrs: []schema.Attr{&SecondaryEngine{V: "RAPID"}}},
+			to:   &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}},
+		},
+		{
+			name: "secondary engine added",
+			from: &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}},
+			to:   &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}, Attrs: []schema.Attr{&SecondaryEngine{V: "RAPID"}}},
+			wantChanges: []schema.Change{
+				&schema.AddAttr{A: &SecondaryEngine{V: "RAPID"}},
+			},
+		},
+		{
+			name: "secondary engine modified",
+			from: &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}, Attrs: []schema.Attr{&SecondaryEngine{V: "RAPID"}}},
+			to:   &schema.Table{Name: "users", Schema: &schema.Schema{Name: "public"}, Attrs: []schema.Attr{&SecondaryEngine{V: "MOCK"}}},
+			wantChanges: []schema.Change{
+				&schema.ModifyAttr{From: &SecondaryEngine{V: "RAPID"}, To: &SecondaryEngine{V: "MOCK"}},
+			},
+		},
+		func() testcase {
+			var (
+				from = schema.NewTable("users").
+					SetSchema(schema.New("public")).
+					AddColumns(
+						schema.NewNullStringColumn("c1", "text"),
+						schema.NewNullStringColumn("c2", "text").AddAttrs(&NotSecondary{}),
+						schema.NewNullStringColumn("c3", "text").AddAttrs(&NotSecondary{}),
+					)
+				to = schema.NewTable("users").
+					SetSchema(schema.New("public")).
+					AddColumns(
+						schema.NewNullStringColumn("c1", "text").AddAttrs(&NotSecondary{}),
+						schema.NewNullStringColumn("c2", "text"),
+						schema.NewNullStringColumn("c3", "text").AddAttrs(&NotSecondary{}),
+					)
+			)
+			return testcase{
+				name: "not secondary columns",
+				from: from,
+				to:   to,
+				wantChanges: []schema.Change{
+					&schema.ModifyColumn{From: from.Columns[0], To: to.Columns[0], Change: schema.ChangeAttr},
+					&schema.ModifyColumn{From: from.Columns[1], To: to.Columns[1], Change: schema.ChangeAttr},
+				},
+			}
+		}(),
 		// Attributes are specified and the same.
 		{
 			name: "no engine changes",

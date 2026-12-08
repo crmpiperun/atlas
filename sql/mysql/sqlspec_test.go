@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"ariga.io/atlas/sql/internal/spectest"
+	"ariga.io/atlas/sql/internal/sqlx"
 	"ariga.io/atlas/sql/schema"
 	"github.com/stretchr/testify/require"
 )
@@ -1795,4 +1796,94 @@ schema "a8m.schema" {
 schema "nati.schema" {
 }
 `, string(got))
+}
+
+func TestMarshalSpec_HeatWave(t *testing.T) {
+	s := schema.New("a8m").
+		AddTables(
+			schema.NewTable("orders").
+				AddAttrs(&SecondaryEngine{V: "RAPID"}).
+				AddColumns(
+					schema.NewIntColumn("id", TypeBigInt),
+					schema.NewNullStringColumn("notes", TypeText).AddAttrs(&NotSecondary{}),
+				),
+			schema.NewTable("custom").
+				AddAttrs(&SecondaryEngine{V: "MOCK"}).
+				AddColumns(schema.NewIntColumn("id", TypeBigInt)),
+		)
+	buf, err := MarshalHCL(s)
+	require.NoError(t, err)
+	const expected = `table "orders" {
+  schema           = schema.a8m
+  secondary_engine = RAPID
+  column "id" {
+    null = false
+    type = bigint
+  }
+  column "notes" {
+    null          = true
+    type          = text
+    not_secondary = true
+  }
+}
+table "custom" {
+  schema           = schema.a8m
+  secondary_engine = "MOCK"
+  column "id" {
+    null = false
+    type = bigint
+  }
+}
+schema "a8m" {
+}
+`
+	require.EqualValues(t, expected, string(buf))
+}
+
+func TestUnmarshalSpec_HeatWave(t *testing.T) {
+	var (
+		s schema.Schema
+		f = `table "orders" {
+  schema           = schema.a8m
+  secondary_engine = RAPID
+  column "id" {
+    null = false
+    type = bigint
+  }
+  column "notes" {
+    null          = true
+    type          = text
+    not_secondary = true
+  }
+  column "other" {
+    null          = true
+    type          = text
+    not_secondary = false
+  }
+}
+table "custom" {
+  schema           = schema.a8m
+  secondary_engine = "rapid"
+  column "id" {
+    null = false
+    type = bigint
+  }
+}
+table "plain" {
+  schema = schema.a8m
+  column "id" {
+    null = false
+    type = bigint
+  }
+}
+schema "a8m" {}
+`
+	)
+	require.NoError(t, EvalHCLBytes([]byte(f), &s, nil))
+	require.Equal(t, []schema.Attr{&SecondaryEngine{V: "RAPID"}}, s.Tables[0].Attrs)
+	require.False(t, sqlx.Has(s.Tables[0].Columns[0].Attrs, &NotSecondary{}))
+	require.True(t, sqlx.Has(s.Tables[0].Columns[1].Attrs, &NotSecondary{}))
+	require.False(t, sqlx.Has(s.Tables[0].Columns[2].Attrs, &NotSecondary{}))
+	require.Equal(t, []schema.Attr{&SecondaryEngine{V: "rapid"}}, s.Tables[1].Attrs)
+	require.False(t, sqlx.Has(s.Tables[2].Attrs, &SecondaryEngine{}))
 }

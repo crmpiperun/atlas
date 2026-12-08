@@ -95,6 +95,9 @@ func (d *diff) TableAttrDiff(from, to *schema.Table, opts *schema.DiffOptions) (
 	if change := d.systemVerChange(from.Attrs, to.Attrs); change != noChange {
 		changes = append(changes, change)
 	}
+	if change := d.secondaryEngineChange(from.Attrs, to.Attrs); change != noChange {
+		changes = append(changes, change)
+	}
 	if !d.SupportsCheck() && sqlx.Has(to.Attrs, &schema.Check{}) {
 		return nil, fmt.Errorf("version %q does not support CHECK constraints", d.V)
 	}
@@ -156,6 +159,9 @@ func (d *diff) ColumnChange(fromT *schema.Table, from, to *schema.Column, _ *sch
 	}
 	if changed {
 		change |= schema.ChangeCollate
+	}
+	if sqlx.Has(from.Attrs, &NotSecondary{}) != sqlx.Has(to.Attrs, &NotSecondary{}) {
+		change |= schema.ChangeAttr
 	}
 	if change.Is(schema.NoChange) {
 		return sqlx.NoChange, nil
@@ -372,6 +378,28 @@ func (d *diff) systemVerChange(from, to []schema.Attr) schema.Change {
 	default:
 		return noChange
 	}
+}
+
+// secondaryEngineChange returns the schema change for migrating the secondary
+// engine of the table (e.g., RAPID in MySQL HeatWave) in case it was changed.
+func (*diff) secondaryEngineChange(from, to []schema.Attr) schema.Change {
+	var fromE, toE SecondaryEngine
+	switch fromHas, toHas := sqlx.Has(from, &fromE), sqlx.Has(to, &toE); {
+	// Ignore if the SECONDARY_ENGINE attribute was dropped from the desired schema.
+	// Setting it to NULL unloads the table from the secondary engine (e.g., HeatWave
+	// cluster), and tables are commonly loaded by external tools (e.g., Auto Pilot).
+	case fromHas && !toHas:
+	case !fromHas && toHas:
+		return &schema.AddAttr{
+			A: &toE,
+		}
+	case fromHas && toHas && !strings.EqualFold(fromE.V, toE.V):
+		return &schema.ModifyAttr{
+			From: &fromE,
+			To:   &toE,
+		}
+	}
+	return noChange
 }
 
 // charsetChange returns the schema change for migrating the collation if

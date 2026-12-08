@@ -470,6 +470,9 @@ const (
 	EngineCSV    = "CSV"
 	EngineNDB    = "NDB" // NDBCLUSTER
 
+	// SecondaryEngineRapid is the secondary engine used by MySQL HeatWave.
+	SecondaryEngineRapid = "RAPID"
+
 	currentTS     = "current_timestamp"
 	defaultGen    = "default_generated"
 	autoIncrement = "auto_increment"

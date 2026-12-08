@@ -429,8 +429,14 @@ func (s *state) alterTable(t *schema.Table, changes []schema.Change) error {
 				reverse = append(reverse, &schema.AddForeignKey{F: change.F})
 			case *schema.AddAttr:
 				s.tableAttrs(b, change, change.A)
+				if a, ok := change.A.(*SecondaryEngine); ok {
+					reverse = append(reverse, &schema.DropAttr{A: a})
+				}
 			case *schema.DropAttr:
 				s.tableAttrs(b, change, change.A)
+				if a, ok := change.A.(*SecondaryEngine); ok {
+					reverse = append(reverse, &schema.AddAttr{A: a})
+				}
 			case *schema.ModifyAttr:
 				s.tableAttrs(b, change, change.To)
 				reverse = append(reverse, &schema.ModifyAttr{
@@ -577,6 +583,11 @@ func (s *state) column(b *sqlx.Builder, t *schema.Table, c *schema.Column) error
 			if a.V > 0 && !sqlx.Has(t.Attrs, &AutoIncrement{}) {
 				t.Attrs = append(t.Attrs, a)
 			}
+		case *NotSecondary:
+			if s.Maria() {
+				return fmt.Errorf("column %q: NOT SECONDARY is not supported by MariaDB", c.Name)
+			}
+			b.P("NOT SECONDARY")
 		default:
 			s.attr(b, a)
 		}
@@ -678,6 +689,14 @@ func (s *state) tableAttrs(b *sqlx.Builder, c schema.Change, attrs ...schema.Att
 			// Update the ENGINE if it is a table modification, or it is not the default.
 			if _, ok := c.(*schema.ModifyAttr); ok || !a.Default {
 				b.P("ENGINE", a.V)
+			}
+		case *SecondaryEngine:
+			// Setting the SECONDARY_ENGINE to NULL removes the secondary engine
+			// from the table and unloads it from the secondary engine (if loaded).
+			if _, ok := c.(*schema.DropAttr); ok {
+				b.P("SECONDARY_ENGINE", "NULL")
+			} else {
+				b.P("SECONDARY_ENGINE", a.V)
 			}
 		case *schema.Check:
 			// Ignore CHECK constraints as they are not real attributes,

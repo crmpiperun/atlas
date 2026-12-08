@@ -438,6 +438,53 @@ func TestDriver_InspectTable(t *testing.T) {
 			},
 		},
 		{
+			name: "heatwave secondary engine",
+			before: func(m mock) {
+				m.ExpectQuery(queryTable).
+					WithArgs("public").
+					WillReturnRows(sqltest.Rows(`
++--------------+------------+--------------------+--------------------+----------------+---------------+---------------------------------------------+--------+----------------+------------+
+| TABLE_SCHEMA | TABLE_NAME | CHARACTER_SET_NAME | TABLE_COLLATION    | AUTO_INCREMENT | TABLE_COMMENT | CREATE_OPTIONS                              | ENGINE | DEFAULT_ENGINE | TABLE_TYPE |
++--------------+------------+--------------------+--------------------+----------------+---------------+---------------------------------------------+--------+----------------+------------+
+| public       | users      | utf8mb4            | utf8mb4_0900_ai_ci | 10             |               | SECONDARY_ENGINE="RAPID" SECONDARY_LOAD="1" | InnoDB | 1              | BASE TABLE |
++--------------+------------+--------------------+--------------------+----------------+---------------+---------------------------------------------+--------+----------------+------------+
+`))
+				m.ExpectQuery(queryColumns).
+					WithArgs("public", "users").
+					WillReturnRows(sqltest.Rows(`
++------------+-------------+-----------+----------------+-------------+------------+-------------------+-------------------------------------------------------------+--------------------+----------------+-----------------------+
+| table_name | column_name | column_type | column_comment | is_nullable | column_key | column_default  | extra                                                       | character_set_name | collation_name | generation_expression |
++------------+-------------+-----------+----------------+-------------+------------+-------------------+-------------------------------------------------------------+--------------------+----------------+-----------------------+
+| users      | id          | bigint    |                | NO          | PRI        | NULL              | auto_increment NOT SECONDARY                                | NULL               | NULL           | NULL                  |
+| users      | c1          | text      |                | YES         |            | NULL              | NOT SECONDARY                                               | NULL               | NULL           | NULL                  |
+| users      | c2          | timestamp |                | NO          |            | CURRENT_TIMESTAMP | DEFAULT_GENERATED on update CURRENT_TIMESTAMP NOT SECONDARY | NULL               | NULL           | NULL                  |
+| users      | c3          | int       |                | YES         |            | NULL              | VIRTUAL GENERATED NOT SECONDARY                             | NULL               | NULL           | (id * 2)              |
+| users      | c4          | int       |                | YES         |            | NULL              |                                                             | NULL               | NULL           | NULL                  |
++------------+-------------+-----------+----------------+-------------+------------+-------------------+-------------------------------------------------------------+--------------------+----------------+-----------------------+
+`))
+				m.noIndexes()
+				m.noFKs()
+			},
+			expect: func(require *require.Assertions, t *schema.Table, err error) {
+				require.NoError(err)
+				require.Equal("users", t.Name)
+				require.EqualValues([]schema.Attr{
+					&schema.Charset{V: "utf8mb4"},
+					&schema.Collation{V: "utf8mb4_0900_ai_ci"},
+					&SecondaryEngine{V: "RAPID"},
+					&Engine{V: "InnoDB", Default: true},
+					&AutoIncrement{V: 10},
+				}, t.Attrs)
+				require.EqualValues([]*schema.Column{
+					{Name: "id", Type: &schema.ColumnType{Raw: "bigint", Type: &schema.IntegerType{T: "bigint"}}, Attrs: []schema.Attr{&AutoIncrement{V: 10}, &NotSecondary{}}},
+					{Name: "c1", Type: &schema.ColumnType{Raw: "text", Null: true, Type: &schema.StringType{T: "text"}}, Attrs: []schema.Attr{&NotSecondary{}}},
+					{Name: "c2", Type: &schema.ColumnType{Raw: "timestamp", Type: &schema.TimeType{T: "timestamp"}}, Default: &schema.RawExpr{X: "CURRENT_TIMESTAMP"}, Attrs: []schema.Attr{&OnUpdate{A: "CURRENT_TIMESTAMP"}, &NotSecondary{}}},
+					{Name: "c3", Type: &schema.ColumnType{Raw: "int", Null: true, Type: &schema.IntegerType{T: "int"}}, Attrs: []schema.Attr{&NotSecondary{}, &schema.GeneratedExpr{Expr: "(id * 2)", Type: "VIRTUAL"}}},
+					{Name: "c4", Type: &schema.ColumnType{Raw: "int", Null: true, Type: &schema.IntegerType{T: "int"}}},
+				}, t.Columns)
+			},
+		},
+		{
 			name: "json type",
 			before: func(m mock) {
 				m.tableExists("public", "users", true)
@@ -1107,4 +1154,58 @@ func (m mock) tables(schema string, tables ...string) {
 	m.ExpectQuery(queryTable).
 		WithArgs(schema).
 		WillReturnRows(rows)
+}
+
+func TestParseExtra(t *testing.T) {
+	for _, tt := range []struct {
+		extra string
+		want  *extraAttr
+	}{
+		{extra: "", want: &extraAttr{}},
+		{extra: "auto_increment", want: &extraAttr{autoinc: true}},
+		{extra: "DEFAULT_GENERATED", want: &extraAttr{defaultGenerated: true}},
+		{extra: "STORED GENERATED", want: &extraAttr{generatedType: "STORED"}},
+		{extra: "on update CURRENT_TIMESTAMP(6)", want: &extraAttr{onUpdate: "CURRENT_TIMESTAMP(6)"}},
+		// MySQL HeatWave (NOT SECONDARY) column attribute.
+		{extra: "NOT SECONDARY", want: &extraAttr{notSecondary: true}},
+		{extra: "not secondary", want: &extraAttr{notSecondary: true}},
+		{extra: "auto_increment NOT SECONDARY", want: &extraAttr{autoinc: true, notSecondary: true}},
+		{extra: "DEFAULT_GENERATED NOT SECONDARY", want: &extraAttr{defaultGenerated: true, notSecondary: true}},
+		{extra: "DEFAULT_GENERATED on update CURRENT_TIMESTAMP NOT SECONDARY", want: &extraAttr{onUpdate: "CURRENT_TIMESTAMP", notSecondary: true}},
+		{extra: "VIRTUAL GENERATED NOT SECONDARY", want: &extraAttr{generatedType: "VIRTUAL", notSecondary: true}},
+		{extra: "STORED GENERATED NOT SECONDARY", want: &extraAttr{generatedType: "STORED", notSecondary: true}},
+	} {
+		t.Run(tt.extra, func(t *testing.T) {
+			got, err := parseExtra(tt.extra)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+	// Unknown attributes are still rejected.
+	for _, extra := range []string{"unknown", "unknown NOT SECONDARY", "NOT SECONDARY auto_increment", "auto_incrementNOT SECONDARY"} {
+		_, err := parseExtra(extra)
+		require.Errorf(t, err, "extra %q", extra)
+	}
+}
+
+func TestParseCreateOptions(t *testing.T) {
+	for _, tt := range []struct {
+		opts, wantOpts, wantSecondary string
+	}{
+		{opts: "", wantOpts: ""},
+		{opts: `COMPRESSION="ZLIB"`, wantOpts: `COMPRESSION="ZLIB"`},
+		{opts: "row_format=DYNAMIC stats_persistent=0", wantOpts: "row_format=DYNAMIC stats_persistent=0"},
+		{opts: `SECONDARY_ENGINE="RAPID"`, wantSecondary: "RAPID"},
+		{opts: `SECONDARY_ENGINE="RAPID" SECONDARY_LOAD="0"`, wantSecondary: "RAPID"},
+		{opts: `SECONDARY_ENGINE="RAPID" SECONDARY_LOAD="1"`, wantSecondary: "RAPID"},
+		{opts: `row_format=DYNAMIC SECONDARY_ENGINE="RAPID" SECONDARY_LOAD="1"`, wantOpts: "row_format=DYNAMIC", wantSecondary: "RAPID"},
+		{opts: `SECONDARY_ENGINE="RAPID" stats_persistent=0`, wantOpts: "stats_persistent=0", wantSecondary: "RAPID"},
+		{opts: `SECONDARY_LOAD="0"`, wantOpts: ""},
+	} {
+		t.Run(tt.opts, func(t *testing.T) {
+			opts, secondary := parseCreateOptions(tt.opts)
+			require.Equal(t, tt.wantOpts, opts)
+			require.Equal(t, tt.wantSecondary, secondary)
+		})
+	}
 }
